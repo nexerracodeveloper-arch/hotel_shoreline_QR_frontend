@@ -29,6 +29,11 @@ import {
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { formatRupees } from '@/lib/currency';
+import {
+  generateRoomStandeePngDataUrl,
+  generateRoomStandeePdfBlob,
+  triggerDownload,
+} from '@/lib/standeeGenerator';
 
 const WIFI_SSID = 'Shoreline Vista_Guest';
 const WIFI_PASSWORD = 'Pass@999';
@@ -80,6 +85,9 @@ export default function AdminRoomsPage() {
   // QR Studio Modal State
   const [selectedRoom, setSelectedRoom] = useState<any | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const [standeeCardDataUrl, setStandeeCardDataUrl] = useState<string>('');
+  const [generatingStandee, setGeneratingStandee] = useState(false);
+  const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
   const [wifiQrDataUrl, setWifiQrDataUrl] = useState<string>('');
   const [standeeTab, setStandeeTab] = useState<'dining' | 'wifi' | 'combined'>('dining');
   const [isQrModalOpen, setIsQrModalOpen] = useState(false);
@@ -134,6 +142,8 @@ export default function AdminRoomsPage() {
   const handleOpenQrStudio = async (room: any) => {
     setSelectedRoom(room);
     setStandeeTab('dining');
+    setStandeeCardDataUrl('');
+    setGeneratingStandee(true);
     setIsQrModalOpen(true);
     generateWifiQr();
 
@@ -143,18 +153,28 @@ export default function AdminRoomsPage() {
           ? `${window.location.origin}/room/${room.qrToken}`
           : `http://localhost:3000/room/${room.qrToken}`;
 
-      const dataUrl = await QRCode.toDataURL(targetUrl, {
-        width: 600,
-        margin: 2,
-        color: {
-          dark: '#0f172a',
-          light: '#ffffff',
-        },
-        errorCorrectionLevel: 'H',
-      });
+      const [dataUrl, cardUrl] = await Promise.all([
+        QRCode.toDataURL(targetUrl, {
+          width: 600,
+          margin: 2,
+          color: {
+            dark: '#0f172a',
+            light: '#ffffff',
+          },
+          errorCorrectionLevel: 'H',
+        }),
+        generateRoomStandeePngDataUrl({
+          roomNumber: room.roomNumber,
+          floor: room.floor,
+          qrToken: room.qrToken,
+        }),
+      ]);
       setQrDataUrl(dataUrl);
+      setStandeeCardDataUrl(cardUrl);
     } catch (err) {
-      toast.error('Failed to generate QR preview');
+      toast.error('Failed to generate QR standee preview');
+    } finally {
+      setGeneratingStandee(false);
     }
   };
 
@@ -165,7 +185,7 @@ export default function AdminRoomsPage() {
       return;
     }
     if (!selectedRoom) return;
-    handleDownloadStandeeCard();
+    handleDownloadStandeeCard(selectedRoom);
   };
 
   // Download raw Wi-Fi QR PNG
@@ -182,39 +202,51 @@ export default function AdminRoomsPage() {
     toast.success('Downloaded Wi-Fi Connection QR code');
   };
 
-  // Download Full In-Room Dining Standee Card (Shoreline-Vista-Room-XXX-QR-Card.png)
-  const handleDownloadStandeeCard = () => {
-    if (!selectedRoom) return;
-    const fileName = `Shoreline-Vista-Room-${selectedRoom.roomNumber}-QR-Card.png`;
-    const pngUrl = `/Shoreline-Vista-Room-${selectedRoom.roomNumber}-QR-Card.png`;
-    const link = document.createElement('a');
-    link.href = pngUrl;
-    link.download = fileName;
-    link.target = '_blank';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    toast.success(`Downloading ${fileName}...`);
+  // Download Full In-Room Dining Standee Card PNG dynamically for any room
+  const handleDownloadStandeeCard = async (roomArg?: any) => {
+    const targetRoom = roomArg || selectedRoom;
+    if (!targetRoom) return;
+    const key = `${targetRoom.id || targetRoom.roomNumber}-png`;
+    const fileName = `Shoreline-Vista-Room-${targetRoom.roomNumber}-QR-Card.png`;
+    try {
+      setDownloadingKey(key);
+      const pngDataUrl =
+        targetRoom.id === selectedRoom?.id && standeeCardDataUrl
+          ? standeeCardDataUrl
+          : await generateRoomStandeePngDataUrl({
+              roomNumber: targetRoom.roomNumber,
+              floor: targetRoom.floor,
+              qrToken: targetRoom.qrToken,
+            });
+      triggerDownload(pngDataUrl, fileName);
+      toast.success(`Downloaded ${fileName}`);
+    } catch (err: any) {
+      toast.error(err?.message || `Failed to generate PNG for Room ${targetRoom.roomNumber}`);
+    } finally {
+      setDownloadingKey(null);
+    }
   };
 
-  // Download Print-Ready PDF Card (Shoreline-Vista-Room-201-QR-Card.pdf)
-  const handleDownloadPdfCard = () => {
-    if (!selectedRoom) return;
-    const fileName = `Shoreline-Vista-Room-${selectedRoom.roomNumber}-QR-Card.pdf`;
-    const pdfUrl = `/Shoreline-Vista-Room-${selectedRoom.roomNumber}-QR-Card.pdf`;
-    
-    // Open in new tab/window for instant view/print on all devices (mobile & desktop)
-    window.open(pdfUrl, '_blank');
-
-    // Also trigger anchor download
-    const link = document.createElement('a');
-    link.href = pdfUrl;
-    link.download = fileName;
-    link.target = '_blank';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    toast.success(`Opening ${fileName}...`);
+  // Download Print-Ready PDF Card dynamically for any room (1-series, 2-series, 3-series, 4-series, etc.)
+  const handleDownloadPdfCard = async (roomArg?: any) => {
+    const targetRoom = roomArg || selectedRoom;
+    if (!targetRoom) return;
+    const key = `${targetRoom.id || targetRoom.roomNumber}-pdf`;
+    const fileName = `Shoreline-Vista-Room-${targetRoom.roomNumber}-QR-Card.pdf`;
+    try {
+      setDownloadingKey(key);
+      const pdfBlob = await generateRoomStandeePdfBlob({
+        roomNumber: targetRoom.roomNumber,
+        floor: targetRoom.floor,
+        qrToken: targetRoom.qrToken,
+      });
+      triggerDownload(pdfBlob, fileName);
+      toast.success(`Downloaded ${fileName}`);
+    } catch (err: any) {
+      toast.error(err?.message || `Failed to generate PDF for Room ${targetRoom.roomNumber}`);
+    } finally {
+      setDownloadingKey(null);
+    }
   };
 
   // Download Hotel Wi-Fi Tent Card (Matching User's Physical Tent Card)
@@ -480,18 +512,7 @@ export default function AdminRoomsPage() {
     } else if (standeeTab === 'combined') {
       handleDownloadCombinedCard();
     } else {
-      if (!selectedRoom) return;
-      const fileName = `Shoreline-Vista-Room-${selectedRoom.roomNumber}-QR-Card.png`;
-      const pngUrl = `/Shoreline-Vista-Room-${selectedRoom.roomNumber}-QR-Card.png`;
-      window.open(pngUrl, '_blank');
-      const link = document.createElement('a');
-      link.href = pngUrl;
-      link.download = fileName;
-      link.target = '_blank';
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      toast.success(`Opening ${fileName}...`);
+      handleDownloadStandeeCard(selectedRoom);
     }
   };
 
@@ -532,6 +553,14 @@ export default function AdminRoomsPage() {
       setAddingRoom(false);
     }
   };
+
+  const availableFloors = Array.from(
+    new Set(
+      rooms
+        .map((r) => Number(r.floor))
+        .filter((f) => !isNaN(f))
+    )
+  ).sort((a, b) => a - b);
 
   const filteredRooms = [...rooms]
     .sort((a, b) => {
@@ -599,9 +628,11 @@ export default function AdminRoomsPage() {
             className="flex-1 sm:flex-none bg-slate-900 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-slate-300 focus:outline-none focus:border-amber-500"
           >
             <option value="all">All Floors</option>
-            <option value="1">Floor 1</option>
-            <option value="2">Floor 2</option>
-            <option value="3">Floor 3</option>
+            {availableFloors.map((f) => (
+              <option key={f} value={String(f)}>
+                Floor {f}
+              </option>
+            ))}
           </select>
 
           <select
@@ -698,29 +729,35 @@ export default function AdminRoomsPage() {
                     <span>View Standee</span>
                   </button>
 
-                  <a
-                    href={`/Shoreline-Vista-Room-${room.roomNumber}-QR-Card.pdf`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="py-2 px-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-[#dfba73] hover:from-amber-400 hover:to-[#ebd9b8] text-slate-950 font-black text-xs flex items-center justify-center space-x-1 shadow-md transition-all shrink-0"
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadPdfCard(room)}
+                    disabled={downloadingKey === `${room.id || room.roomNumber}-pdf`}
+                    className="py-2 px-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-[#dfba73] hover:from-amber-400 hover:to-[#ebd9b8] text-slate-950 font-black text-xs flex items-center justify-center space-x-1 shadow-md transition-all shrink-0 cursor-pointer disabled:opacity-60"
                     title={`Download Shoreline-Vista-Room-${room.roomNumber}-QR-Card.pdf`}
-                    download={`Shoreline-Vista-Room-${room.roomNumber}-QR-Card.pdf`}
                   >
-                    <FileText className="w-3.5 h-3.5" />
+                    {downloadingKey === `${room.id || room.roomNumber}-pdf` ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <FileText className="w-3.5 h-3.5" />
+                    )}
                     <span>PDF</span>
-                  </a>
+                  </button>
 
-                  <a
-                    href={`/Shoreline-Vista-Room-${room.roomNumber}-QR-Card.png`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="py-2 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-400 border border-slate-700 font-bold text-xs flex items-center justify-center space-x-1 transition-all shrink-0"
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadStandeeCard(room)}
+                    disabled={downloadingKey === `${room.id || room.roomNumber}-png`}
+                    className="py-2 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-400 border border-slate-700 font-bold text-xs flex items-center justify-center space-x-1 transition-all shrink-0 cursor-pointer disabled:opacity-60"
                     title={`Download Shoreline-Vista-Room-${room.roomNumber}-QR-Card.png`}
-                    download={`Shoreline-Vista-Room-${room.roomNumber}-QR-Card.png`}
                   >
-                    <Download className="w-3.5 h-3.5" />
+                    {downloadingKey === `${room.id || room.roomNumber}-png` ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Download className="w-3.5 h-3.5" />
+                    )}
                     <span>PNG</span>
-                  </a>
+                  </button>
 
                   <Link
                     href={`/room/${room.qrToken}`}
@@ -809,15 +846,21 @@ export default function AdminRoomsPage() {
                 ref={printRef}
                 className="printable-standee-area bg-white text-slate-900 p-2 sm:p-3 rounded-3xl border-2 border-[#dfba73]/60 text-center shadow-2xl mx-auto w-full max-w-sm overflow-hidden animate-in fade-in duration-150"
               >
-                <div className="relative rounded-2xl overflow-hidden shadow-sm border border-stone-200">
-                  <img
-                    src={`/Shoreline-Vista-Room-${selectedRoom.roomNumber}-QR-Card.png`}
-                    onError={(e) => {
-                      (e.currentTarget as HTMLImageElement).src = '/Shoreline-Vista-Room-201-QR-Card.png';
-                    }}
-                    alt={`Shoreline Vista Room ${selectedRoom.roomNumber} QR Standee Card`}
-                    className="w-full h-auto object-contain block mx-auto"
-                  />
+                <div className="relative rounded-2xl overflow-hidden shadow-sm border border-stone-200 min-h-[360px] flex items-center justify-center bg-white">
+                  {generatingStandee || !standeeCardDataUrl ? (
+                    <div className="flex flex-col items-center justify-center py-24 text-stone-500 gap-2">
+                      <Loader2 className="w-7 h-7 animate-spin text-amber-500" />
+                      <span className="text-xs font-medium">
+                        Generating Room {selectedRoom.roomNumber} Standee...
+                      </span>
+                    </div>
+                  ) : (
+                    <img
+                      src={standeeCardDataUrl}
+                      alt={`Shoreline Vista Room ${selectedRoom.roomNumber} QR Standee Card`}
+                      className="w-full h-auto object-contain block mx-auto"
+                    />
+                  )}
                 </div>
                 <div className="mt-2.5 text-[11px] font-bold text-stone-700 flex items-center justify-center space-x-1.5">
                   <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
@@ -989,51 +1032,36 @@ export default function AdminRoomsPage() {
 
             {/* Studio Action Buttons */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-              {/* Primary PDF Download - Direct Link with 100% Reliability */}
-              <a
-                href={`/Shoreline-Vista-Room-${selectedRoom.roomNumber}-QR-Card.pdf`}
-                download={`Shoreline-Vista-Room-${selectedRoom.roomNumber}-QR-Card.pdf`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="py-3 px-4 rounded-xl bg-gradient-to-r from-amber-500 via-amber-400 to-[#dfba73] hover:from-amber-400 hover:to-[#ebd9b8] text-slate-950 font-black text-xs sm:text-sm flex items-center justify-center space-x-2 shadow-lg shadow-amber-500/25 transition-all cursor-pointer sm:col-span-2 text-center"
+              {/* Primary PDF Download - Dynamic for every room */}
+              <button
+                type="button"
+                onClick={() => handleDownloadPdfCard(selectedRoom)}
+                disabled={downloadingKey === `${selectedRoom.id || selectedRoom.roomNumber}-pdf`}
+                className="py-3 px-4 rounded-xl bg-gradient-to-r from-amber-500 via-amber-400 to-[#dfba73] hover:from-amber-400 hover:to-[#ebd9b8] text-slate-950 font-black text-xs sm:text-sm flex items-center justify-center space-x-2 shadow-lg shadow-amber-500/25 transition-all cursor-pointer sm:col-span-2 text-center disabled:opacity-60"
                 title="Download print-ready official PDF standee card"
               >
-                <FileText className="w-4 h-4 text-slate-950" />
+                {downloadingKey === `${selectedRoom.id || selectedRoom.roomNumber}-pdf` ? (
+                  <Loader2 className="w-4 h-4 text-slate-950 animate-spin" />
+                ) : (
+                  <FileText className="w-4 h-4 text-slate-950" />
+                )}
                 <span>
                   Download Official Standee PDF (Shoreline-Vista-Room-{selectedRoom.roomNumber}-QR-Card.pdf)
                 </span>
-              </a>
+              </button>
 
               {/* High-Resolution PNG Standee Image */}
-              <a
-                href={
-                  standeeTab === 'wifi'
-                    ? '#'
-                    : standeeTab === 'combined'
-                    ? '#'
-                    : `/Shoreline-Vista-Room-${selectedRoom.roomNumber}-QR-Card.png`
-                }
-                download={
-                  standeeTab === 'wifi'
-                    ? 'Hotel_Shoreline_Vista_WiFi_Tent_Card.png'
-                    : standeeTab === 'combined'
-                    ? `Room_${selectedRoom.roomNumber}_2in1_Card.png`
-                    : `Shoreline-Vista-Room-${selectedRoom.roomNumber}-QR-Card.png`
-                }
-                target={standeeTab === 'dining' ? '_blank' : undefined}
-                rel="noopener noreferrer"
-                onClick={(e) => {
-                  if (standeeTab === 'wifi') {
-                    e.preventDefault();
-                    handleDownloadWifiStandeeCard();
-                  } else if (standeeTab === 'combined') {
-                    e.preventDefault();
-                    handleDownloadCombinedCard();
-                  }
-                }}
-                className="py-3 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center justify-center space-x-2 shadow-lg shadow-amber-500/20 transition-all cursor-pointer text-center sm:col-span-2"
+              <button
+                type="button"
+                onClick={handleDownloadActiveTabCard}
+                disabled={downloadingKey === `${selectedRoom.id || selectedRoom.roomNumber}-png`}
+                className="py-3 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center justify-center space-x-2 shadow-lg shadow-amber-500/20 transition-all cursor-pointer text-center sm:col-span-2 disabled:opacity-60"
               >
-                <Download className="w-4 h-4" />
+                {downloadingKey === `${selectedRoom.id || selectedRoom.roomNumber}-png` ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Download className="w-4 h-4" />
+                )}
                 <span>
                   {standeeTab === 'wifi'
                     ? 'Download Wi-Fi Tent Card (PNG)'
@@ -1041,7 +1069,7 @@ export default function AdminRoomsPage() {
                     ? 'Download 2-in-1 Dual Card (PNG)'
                     : `Download Standee Card Image (Shoreline-Vista-Room-${selectedRoom.roomNumber}-QR-Card.png)`}
                 </span>
-              </a>
+              </button>
 
               <button
                 onClick={handlePrintStandee}
