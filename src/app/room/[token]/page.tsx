@@ -473,7 +473,7 @@ export default function GuestRoomPage({ params }: { params: Promise<{ token: str
                 title="View Hotel Wi-Fi Credentials"
               >
                 <Wifi className="w-3.5 h-3.5 text-emerald-600" />
-                <span className="text-[11px] font-mono hidden sm:inline">Shoreline Vista_Guest</span>
+                <span className="text-[11px] font-mono hidden sm:inline">{hotel?.wifiNetwork || 'Guest Wi-Fi'}</span>
                 <span className="text-[11px] font-semibold sm:hidden">Wi-Fi</span>
               </button>
             </div>
@@ -521,9 +521,9 @@ export default function GuestRoomPage({ params }: { params: Promise<{ token: str
                       Complimentary High-Speed Hotel Wi-Fi
                     </div>
                     <div className="text-xs font-semibold text-stone-800 mt-0.5">
-                      Network: <span className="font-bold text-stone-900">Shoreline Vista_Guest</span> • Password:{' '}
+                      Network: <span className="font-bold text-stone-900">{hotel?.wifiNetwork || 'Guest Wi-Fi'}</span> • Password:{' '}
                       <code className="bg-white/90 px-1.5 py-0.5 rounded border border-[#dfc07b]/40 font-mono text-[#8c6527] font-bold">
-                        Pass@999
+                        {hotel?.wifiPassword || ''}
                       </code>
                     </div>
                   </div>
@@ -531,9 +531,11 @@ export default function GuestRoomPage({ params }: { params: Promise<{ token: str
                 <button
                   type="button"
                   onClick={() => {
-                    navigator.clipboard.writeText('Pass@999');
+                    const pwd = hotel?.wifiPassword || '';
+                    if (!pwd) return;
+                    navigator.clipboard.writeText(pwd);
                     setCopiedWifiPassword(true);
-                    toast.success('Wi-Fi Password copied: Pass@999');
+                    toast.success(`Wi-Fi Password copied: ${pwd}`);
                     setTimeout(() => setCopiedWifiPassword(false), 2500);
                   }}
                   className="px-3 py-1.5 rounded-lg bg-[#8c6527] hover:bg-[#725220] text-white text-xs font-semibold flex items-center justify-center space-x-1.5 transition-all cursor-pointer shrink-0"
@@ -1461,7 +1463,7 @@ export default function GuestRoomPage({ params }: { params: Promise<{ token: str
             </div>
 
             <div className="text-[10px] font-bold text-[#8c6527] uppercase tracking-widest font-serif">
-              HOTEL SHORELINE VISTA
+              {hotel?.name || 'Hotel Shoreline Vista'}
             </div>
             <h3 className="text-xl font-cinzel font-bold text-stone-900 mt-1">
               Complimentary Wi-Fi
@@ -1476,7 +1478,7 @@ export default function GuestRoomPage({ params }: { params: Promise<{ token: str
                   Network (SSID)
                 </div>
                 <div className="text-sm font-bold text-stone-900 mt-0.5">
-                  Shoreline Vista_Guest
+                  {hotel?.wifiNetwork || 'Guest Wi-Fi'}
                 </div>
               </div>
 
@@ -1486,15 +1488,17 @@ export default function GuestRoomPage({ params }: { params: Promise<{ token: str
                     Password
                   </div>
                   <div className="text-sm font-bold font-mono text-stone-900 mt-0.5">
-                    Pass@999
+                    {hotel?.wifiPassword || ''}
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={() => {
-                    navigator.clipboard.writeText('Pass@999');
+                    const pwd = hotel?.wifiPassword || '';
+                    if (!pwd) return;
+                    navigator.clipboard.writeText(pwd);
                     setCopiedWifiPassword(true);
-                    toast.success('Wi-Fi Password copied: Pass@999');
+                    toast.success(`Wi-Fi Password copied: ${pwd}`);
                     setTimeout(() => setCopiedWifiPassword(false), 2500);
                   }}
                   className="px-3 py-1.5 rounded-lg bg-[#8c6527] hover:bg-[#725220] text-white text-xs font-semibold flex items-center space-x-1 transition-all cursor-pointer"
