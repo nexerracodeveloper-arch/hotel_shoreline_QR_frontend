@@ -301,17 +301,24 @@ export default function OrderDeskPage() {
     socket.on('order:updated', handleOrderUpdated);
     socket.on('whatsapp:status', handleWaStatusUpdate);
 
-    // Polling fallback every 6 seconds
+    // Polling fallback every 6 seconds (and fast 1.5s poll while WhatsApp QR is initializing)
     const interval = setInterval(() => {
       loadOrders(false);
       if (
         waModalOpenRef.current ||
         waStatusRef.current === 'QR_READY' ||
-        waStatusRef.current === 'INITIALIZING'
+        waStatusRef.current === 'INITIALIZING' ||
+        waStatusRef.current === 'CONNECTING'
       ) {
         fetchWaStatus();
       }
     }, 6000);
+
+    const waFastInterval = setInterval(() => {
+      if (waStatusRef.current === 'INITIALIZING' || waStatusRef.current === 'CONNECTING') {
+        fetchWaStatus();
+      }
+    }, 1500);
 
     return () => {
       socket.off('connect', handleConnect);
@@ -320,6 +327,7 @@ export default function OrderDeskPage() {
       socket.off('order:updated', handleOrderUpdated);
       socket.off('whatsapp:status', handleWaStatusUpdate);
       clearInterval(interval);
+      clearInterval(waFastInterval);
     };
   }, [loadOrders, fetchWaStatus, triggerOrderNotification]);
 
@@ -327,9 +335,21 @@ export default function OrderDeskPage() {
   const handleConnectWa = async () => {
     try {
       setWaActionLoading(true);
-      await api.admin.restartWhatsApp();
-      toast.success('Generated WhatsApp pairing QR code');
-      await fetchWaStatus();
+      const res: any = await api.admin.restartWhatsApp();
+      if (res && res.status) {
+        setWaData((prev: any) => ({ ...prev, ...res }));
+      } else {
+        await fetchWaStatus();
+      }
+      if (res?.status === 'QR_READY' && res?.qrCode) {
+        toast.success('WhatsApp pairing QR code ready! Scan with your phone.');
+      } else if (res?.status === 'CONNECTED') {
+        toast.success('WhatsApp Sender is already connected!');
+      } else if (res?.status === 'DISCONNECTED' && res?.lastError) {
+        toast.error(`WhatsApp error: ${res.lastError}`);
+      } else {
+        toast.info('Connecting to WhatsApp servers...');
+      }
     } catch (err: any) {
       toast.error(err.message || 'Failed to start WhatsApp');
     } finally {
@@ -1504,12 +1524,12 @@ ${order.specialNotes ? `\n📝 *Special Request:* "${order.specialNotes}"` : ''}
                   </div>
                 )}
 
-                {/* State: INITIALIZING */}
-                {waData?.status === 'INITIALIZING' && (
+                {/* State: INITIALIZING or CONNECTING */}
+                {(waData?.status === 'INITIALIZING' || waData?.status === 'CONNECTING') && (
                   <div className="py-8 text-center space-y-2">
                     <RefreshCw className="w-6 h-6 text-amber-400 animate-spin mx-auto" />
                     <p className="text-xs font-semibold text-white">Generating WhatsApp pairing QR code...</p>
-                    <p className="text-[11px] text-slate-400">Please wait 2-3 seconds</p>
+                    <p className="text-[11px] text-slate-400">Connecting to WhatsApp Web servers, please wait 2-3 seconds</p>
                   </div>
                 )}
 
@@ -1517,8 +1537,13 @@ ${order.specialNotes ? `\n📝 *Special Request:* "${order.specialNotes}"` : ''}
                 {(!waData?.status || waData?.status === 'DISCONNECTED' || waData?.status === 'FAILED') && (
                   <div className="py-4 text-center space-y-3">
                     <p className="text-xs text-slate-400 leading-relaxed max-w-sm mx-auto">
-                      Click below to generate a pairing QR code. Scan it with the hotel's central WhatsApp phone.
+                      Click below to generate a pairing QR code. Scan it with the hotel&apos;s central WhatsApp phone.
                     </p>
+                    {waData?.lastError && (
+                      <p className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-xl px-3 py-1.5 max-w-sm mx-auto">
+                        Last notice: {waData.lastError}
+                      </p>
+                    )}
                     <button
                       onClick={handleConnectWa}
                       disabled={waActionLoading}

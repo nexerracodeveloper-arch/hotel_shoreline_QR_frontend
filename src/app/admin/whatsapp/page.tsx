@@ -191,8 +191,12 @@ export default function AdminWhatsAppPage() {
   const handleRestart = async () => {
     setRefreshing(true);
     try {
-      await api.admin.restartWhatsApp();
-      await fetchStatus();
+      const res: any = await api.admin.restartWhatsApp();
+      if (res && res.status) {
+        setData((prev) => ({ ...(prev || {}), ...res }));
+      } else {
+        await fetchStatus();
+      }
     } catch (err: any) {
       alert(`Restart error: ${err.message}`);
     } finally {
