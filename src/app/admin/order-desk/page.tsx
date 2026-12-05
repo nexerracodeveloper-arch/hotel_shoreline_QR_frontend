@@ -38,9 +38,9 @@ import { getSocket } from '@/lib/socket';
 import { formatRupees } from '@/lib/currency';
 import {
   BrowserNotifPermission,
+  ensureOrderPushSubscription,
   getBrowserNotificationPermission,
   playOrderAlertChime,
-  requestBrowserNotificationPermission,
   showNewOrderBrowserNotification,
   unlockOrderAudio,
 } from '@/lib/orderNotifications';
@@ -121,6 +121,7 @@ export default function OrderDeskPage() {
 
   useEffect(() => {
     setNotifPermission(getBrowserNotificationPermission());
+    void ensureOrderPushSubscription(false);
 
     const handleFirstGesture = () => unlockOrderAudio();
     window.addEventListener('click', handleFirstGesture, { passive: true });
@@ -176,26 +177,35 @@ export default function OrderDeskPage() {
 
   const handleEnableBrowserNotifications = async () => {
     unlockOrderAudio();
-    const perm = await requestBrowserNotificationPermission();
-    setNotifPermission(perm);
-    if (perm === 'granted') {
+    const res = await ensureOrderPushSubscription(true);
+    setNotifPermission(res.permission);
+    if (res.permission === 'granted') {
       playOrderAlertChime();
-      showNewOrderBrowserNotification({
-        id: `test-${Date.now()}`,
-        orderNumber: 'TEST',
-        roomNumber: '201',
-        items: [{ quantity: 1, menuItemName: 'Desktop Order Alerts Enabled!' }],
-      });
-      toast.success('Desktop & browser notifications enabled for Room Orders!');
-    } else if (perm === 'denied') {
-      toast.error('Notifications are blocked in browser settings. Please allow notifications for this site.');
+      if (res.subscribed) {
+        await api.admin.sendTestPush(res.endpoint).catch(() => {});
+        toast.success('Mobile & Desktop Chrome Push Alerts enabled! You will be alerted even while using WhatsApp.');
+      } else {
+        await showNewOrderBrowserNotification({
+          id: `test-${Date.now()}`,
+          orderNumber: 'TEST',
+          roomNumber: '201',
+          items: [{ quantity: 1, menuItemName: 'Browser Order Alerts Enabled!' }],
+        });
+        toast.success('Browser notifications enabled for Room Orders!');
+      }
+    } else if (res.permission === 'denied') {
+      toast.error('Notifications are blocked in Chrome settings. Tap the lock icon in the address bar and allow Notifications.');
     }
   };
 
-  const handleTestOrderNotification = () => {
+  const handleTestOrderNotification = async () => {
     unlockOrderAudio();
-    if (notifPermission === 'granted') {
-      showNewOrderBrowserNotification({
+    playOrderAlertChime();
+    const res = await ensureOrderPushSubscription(false);
+    if (res.subscribed) {
+      await api.admin.sendTestPush(res.endpoint).catch(() => {});
+    } else if (notifPermission === 'granted') {
+      await showNewOrderBrowserNotification({
         id: `test-${Date.now()}`,
         orderNumber: 'TEST-101',
         roomNumber: '101',
@@ -203,8 +213,7 @@ export default function OrderDeskPage() {
         items: [{ quantity: 1, menuItemName: 'Test Order Notification Alert' }],
       });
     }
-    playOrderAlertChime();
-    toast.success('🛎️ Test Order Alert triggered!');
+    toast.success('🛎️ Test Order Alert sent!');
   };
 
   const loadOrders = useCallback(

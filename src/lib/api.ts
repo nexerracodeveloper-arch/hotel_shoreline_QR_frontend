@@ -141,5 +141,21 @@ export const api = {
     sendWhatsAppTestKitchen: () => request('/admin/whatsapp/test-kitchen', { method: 'POST' }),
     restartWhatsApp: () => request('/admin/whatsapp/restart', { method: 'POST' }),
     logoutWhatsApp: () => request('/admin/whatsapp/logout', { method: 'POST' }),
+    getPushVapidKey: () => request('/admin/push/vapid-key'),
+    subscribePush: (subscription: any) =>
+      request('/admin/push/subscribe', {
+        method: 'POST',
+        body: JSON.stringify({ subscription }),
+      }),
+    unsubscribePush: (endpoint: string) =>
+      request('/admin/push/unsubscribe', {
+        method: 'POST',
+        body: JSON.stringify({ endpoint }),
+      }),
+    sendTestPush: (endpoint?: string) =>
+      request('/admin/push/test', {
+        method: 'POST',
+        body: JSON.stringify({ endpoint }),
+      }),
   },
 };

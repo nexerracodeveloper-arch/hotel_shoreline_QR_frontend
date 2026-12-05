@@ -22,8 +22,8 @@ import { api } from '@/lib/api';
 import { getSocket } from '@/lib/socket';
 import { formatRupees } from '@/lib/currency';
 import {
+  ensureOrderPushSubscription,
   playOrderAlertChime,
-  requestBrowserNotificationPermission,
   showNewOrderBrowserNotification,
   unlockOrderAudio,
 } from '@/lib/orderNotifications';
@@ -55,6 +55,7 @@ export default function AdminOrdersPage() {
   };
 
   useEffect(() => {
+    void ensureOrderPushSubscription(false);
     const handleGesture = () => unlockOrderAudio();
     window.addEventListener('click', handleGesture, { passive: true });
     return () => window.removeEventListener('click', handleGesture);
@@ -129,7 +130,7 @@ export default function AdminOrdersPage() {
           <button
             onClick={() => {
               unlockOrderAudio();
-              requestBrowserNotificationPermission();
+              void ensureOrderPushSubscription(true);
               setSoundEnabled(!soundEnabled);
             }}
             className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center space-x-2 border transition-all cursor-pointer ${
