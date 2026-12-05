@@ -31,7 +31,8 @@ self.addEventListener('push', (event) => {
       tag: payload.tag || 'shoreline-order',
       renotify: true,
       requireInteraction: true,
-      vibrate: [250, 100, 250, 100, 300],
+      silent: false,
+      vibrate: [400, 120, 400, 120, 500],
       data: { url: payload.url || '/admin/order-desk' },
     })
   );

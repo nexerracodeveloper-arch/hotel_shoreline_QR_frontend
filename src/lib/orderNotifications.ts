@@ -28,7 +28,7 @@ export function unlockOrderAudio(): void {
 }
 
 /**
- * Plays one clean alert chime for incoming room service orders.
+ * Plays a loud, clear ~3.2s multi-phrase hotel bell alert for incoming room orders.
  */
 export function playOrderAlertChime(): void {
   try {
@@ -38,23 +38,62 @@ export function playOrderAlertChime(): void {
       ctx.resume().catch(() => {});
     }
 
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    const t0 = ctx.currentTime;
+    const compressor = ctx.createDynamicsCompressor();
+    compressor.threshold.setValueAtTime(-12, ctx.currentTime);
+    compressor.knee.setValueAtTime(10, ctx.currentTime);
+    compressor.ratio.setValueAtTime(6, ctx.currentTime);
+    compressor.attack.setValueAtTime(0.003, ctx.currentTime);
+    compressor.release.setValueAtTime(0.15, ctx.currentTime);
 
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(587.33, t0); // D5
-    osc.frequency.setValueAtTime(880, t0 + 0.12); // A5
-    osc.frequency.setValueAtTime(1174.66, t0 + 0.24); // D6
+    const masterGain = ctx.createGain();
+    masterGain.gain.setValueAtTime(0.95, ctx.currentTime);
 
-    gain.gain.setValueAtTime(0.35, t0);
-    gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.65);
+    compressor.connect(masterGain);
+    masterGain.connect(ctx.destination);
 
-    osc.connect(gain);
-    gain.connect(ctx.destination);
+    const playNote = (freq: number, startOffset: number, duration: number, peak = 0.85) => {
+      const t0 = ctx.currentTime + startOffset;
 
-    osc.start(t0);
-    osc.stop(t0 + 0.65);
+      const osc1 = ctx.createOscillator();
+      const osc2 = ctx.createOscillator();
+      const noteGain = ctx.createGain();
+
+      osc1.type = 'triangle';
+      osc1.frequency.setValueAtTime(freq, t0);
+
+      osc2.type = 'sine';
+      osc2.frequency.setValueAtTime(freq * 2, t0);
+
+      const overtoneGain = ctx.createGain();
+      overtoneGain.gain.setValueAtTime(0.35, t0);
+
+      noteGain.gain.setValueAtTime(0.001, t0);
+      noteGain.gain.linearRampToValueAtTime(peak, t0 + 0.015);
+      noteGain.gain.exponentialRampToValueAtTime(0.001, t0 + duration);
+
+      osc1.connect(noteGain);
+      osc2.connect(overtoneGain);
+      overtoneGain.connect(noteGain);
+      noteGain.connect(compressor);
+
+      osc1.start(t0);
+      osc2.start(t0);
+      osc1.stop(t0 + duration + 0.02);
+      osc2.stop(t0 + duration + 0.02);
+    };
+
+    // 3-bar ~3.2s bright hotel order alert ringtone
+    const phrases = [0, 0.95, 1.9];
+    for (const offset of phrases) {
+      playNote(587.33, offset + 0.0, 0.3, 0.85);   // D5
+      playNote(739.99, offset + 0.14, 0.3, 0.85);  // F#5
+      playNote(880.0, offset + 0.28, 0.32, 0.9);   // A5
+      playNote(1174.66, offset + 0.42, offset === 1.9 ? 1.05 : 0.48, 0.95); // D6
+    }
+
+    if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+      navigator.vibrate([400, 120, 400, 120, 500]);
+    }
   } catch {
     // Audio autoplay policy fallback
   }
