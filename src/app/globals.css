@@ -107,6 +107,12 @@ body {
   box-shadow: 0 10px 25px -3px rgba(139, 107, 49, 0.14);
 }
 
+/* Skip off-screen layout/paint for long menu lists */
+.menu-card-optimize {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 320px;
+}
+
 /* Custom Scrollbar */
 ::-webkit-scrollbar {
   width: 6px;

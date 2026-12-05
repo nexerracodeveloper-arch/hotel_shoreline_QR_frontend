@@ -31,6 +31,9 @@ export default function RootLoginPage() {
         });
     } else {
       setCheckingAuth(false);
+      // Pre-warm backend server while staff enters credentials
+      const base = (process.env.NEXT_PUBLIC_API_URL || 'https://hotel-shoreline-qr-backend.onrender.com').replace(/\/api(\/v1)?\/?$/, '');
+      fetch(`${base}/health`, { mode: 'cors' }).catch(() => {});
     }
   }, [router]);
 

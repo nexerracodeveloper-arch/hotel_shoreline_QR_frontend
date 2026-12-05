@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useMemo, useDeferredValue } from 'react';
 import {
   BookOpen,
   Plus,
@@ -450,35 +450,61 @@ export default function AdminMenuPage() {
     }
   };
 
-  const isBarCategory = (cId: string, cName?: string) => {
-    const cat = categories.find((c) => c.id === cId);
-    const name = cName || cat?.name || '';
-    return name.toLowerCase().startsWith('waves bar');
-  };
+  const deferredSearch = useDeferredValue(search);
 
-  const visibleCategories = categories.filter((c) => {
-    if (sectionFilter === 'food') return !isBarCategory(c.id, c.name);
-    if (sectionFilter === 'bar') return isBarCategory(c.id, c.name);
-    return true;
-  });
-
-  const foodItemsCount = items.filter((i) => !isBarCategory(i.categoryId)).length;
-  const barItemsCount = items.filter((i) => isBarCategory(i.categoryId)).length;
-
-  const filteredItems = items.filter((item) => {
-    const isBar = isBarCategory(item.categoryId);
-    if (sectionFilter === 'food' && isBar) return false;
-    if (sectionFilter === 'bar' && !isBar) return false;
-    if (selectedCat !== 'all' && item.categoryId !== selectedCat) return false;
-    if (search) {
-      const q = search.toLowerCase();
-      return (
-        item.name.toLowerCase().includes(q) ||
-        (item.description || '').toLowerCase().includes(q)
-      );
+  const barCategoryIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const c of categories) {
+      if ((c.name || '').toLowerCase().startsWith('waves bar')) {
+        set.add(c.id);
+      }
     }
-    return true;
-  });
+    return set;
+  }, [categories]);
+
+  const categoryCountsMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const item of items) {
+      map.set(item.categoryId, (map.get(item.categoryId) || 0) + 1);
+    }
+    return map;
+  }, [items]);
+
+  const visibleCategories = useMemo(() => {
+    return categories.filter((c) => {
+      const isBar = barCategoryIds.has(c.id);
+      if (sectionFilter === 'food') return !isBar;
+      if (sectionFilter === 'bar') return isBar;
+      return true;
+    });
+  }, [categories, barCategoryIds, sectionFilter]);
+
+  const { foodItemsCount, barItemsCount } = useMemo(() => {
+    let food = 0;
+    let bar = 0;
+    for (const i of items) {
+      if (barCategoryIds.has(i.categoryId)) bar++;
+      else food++;
+    }
+    return { foodItemsCount: food, barItemsCount: bar };
+  }, [items, barCategoryIds]);
+
+  const filteredItems = useMemo(() => {
+    const q = deferredSearch.trim().toLowerCase();
+    return items.filter((item) => {
+      const isBar = barCategoryIds.has(item.categoryId);
+      if (sectionFilter === 'food' && isBar) return false;
+      if (sectionFilter === 'bar' && !isBar) return false;
+      if (selectedCat !== 'all' && item.categoryId !== selectedCat) return false;
+      if (q) {
+        return (
+          item.name.toLowerCase().includes(q) ||
+          (item.description || '').toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [items, barCategoryIds, sectionFilter, selectedCat, deferredSearch]);
 
   return (
     <div className="space-y-6">
@@ -630,7 +656,7 @@ export default function AdminMenuPage() {
           </button>
 
           {visibleCategories.map((c) => {
-            const count = items.filter((i) => i.categoryId === c.id).length;
+            const count = categoryCountsMap.get(c.id) || 0;
             const isSelected = selectedCat === c.id;
             return (
               <div key={c.id} className="inline-flex items-center shrink-0 group">
@@ -753,7 +779,7 @@ export default function AdminMenuPage() {
           {filteredItems.map((item) => (
             <div
               key={item.id}
-              className={`p-4 rounded-2xl bg-slate-900/90 border ${
+              className={`p-4 rounded-2xl bg-slate-900/90 border menu-card-optimize ${
                 item.isAvailable ? 'border-slate-800' : 'border-red-500/30 opacity-70'
               } flex flex-col justify-between space-y-3 transition-all hover:border-slate-700 shadow-md`}
             >
@@ -763,6 +789,8 @@ export default function AdminMenuPage() {
                     <img
                       src={item.imageUrl}
                       alt={item.name}
+                      loading="lazy"
+                      decoding="async"
                       className="w-full h-full object-cover"
                     />
                   ) : (

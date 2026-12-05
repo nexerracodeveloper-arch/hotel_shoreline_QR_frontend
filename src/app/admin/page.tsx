@@ -25,9 +25,9 @@ export default function AdminOverviewPage() {
   const [recentRequests, setRecentRequests] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
 
-  const loadData = async () => {
+  const loadData = async (silent = false) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       const [statsRes, ordersRes, reqsRes] = await Promise.all([
         api.admin.getAnalytics().catch(() => ({ stats: null })),
         api.admin.getOrders().catch(() => ({ orders: [] })),
@@ -38,21 +38,30 @@ export default function AdminOverviewPage() {
       if (ordersRes?.orders) setRecentOrders(ordersRes.orders.slice(0, 5));
       if (reqsRes?.requests) setRecentRequests(reqsRes.requests.slice(0, 5));
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
     loadData();
 
-    // Listen for live socket broadcasts to refresh stats
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleRefresh = () => {
+      if (refreshTimer) clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(() => {
+        void loadData(true);
+      }, 400);
+    };
+
+    // Listen for live socket broadcasts to refresh stats (debounced)
     const socket = getSocket();
-    socket.on('order:new', () => loadData());
-    socket.on('request:new', () => loadData());
+    socket.on('order:new', scheduleRefresh);
+    socket.on('request:new', scheduleRefresh);
 
     return () => {
-      socket.off('order:new');
-      socket.off('request:new');
+      if (refreshTimer) clearTimeout(refreshTimer);
+      socket.off('order:new', scheduleRefresh);
+      socket.off('request:new', scheduleRefresh);
     };
   }, []);
 

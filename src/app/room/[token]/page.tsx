@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, use } from 'react';
+import { useEffect, useState, use, useMemo, useDeferredValue } from 'react';
 import {
   Hotel,
   Utensils,
@@ -104,10 +104,34 @@ export default function GuestRoomPage({ params }: { params: Promise<{ token: str
   const [liveOrders, setLiveOrders] = useState<any[]>([]);
   const [liveRequests, setLiveRequests] = useState<any[]>([]);
 
-  // Fetch initial room & catalog data
+  // Fetch initial room & catalog data (with instant sessionStorage SWR cache)
   const loadRoomInfo = async () => {
+    const cacheKey = `shoreline_room_${qrToken}`;
+    let hasCached = false;
+
+    if (typeof window !== 'undefined') {
+      try {
+        const cachedRaw = sessionStorage.getItem(cacheKey);
+        if (cachedRaw) {
+          const cached = JSON.parse(cachedRaw);
+          if (cached?.success && cached?.room) {
+            setRoomData(cached);
+            setLiveOrders(cached.recentOrders || []);
+            setLiveRequests(cached.recentRequests || []);
+            if (cached.activeGuest?.guestName) {
+              setGuestName(cached.activeGuest.guestName);
+            }
+            setLoading(false);
+            hasCached = true;
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+
     try {
-      setLoading(true);
+      if (!hasCached) setLoading(true);
       setError(null);
       const data = await api.guest.getRoomInfo(qrToken);
       if (data.success) {
@@ -117,50 +141,67 @@ export default function GuestRoomPage({ params }: { params: Promise<{ token: str
         if (data.activeGuest?.guestName) {
           setGuestName(data.activeGuest.guestName);
         }
-      } else {
+        if (typeof window !== 'undefined') {
+          try {
+            sessionStorage.setItem(cacheKey, JSON.stringify(data));
+          } catch {
+            // ignore quota errors
+          }
+        }
+      } else if (!hasCached) {
         setError(data.error || 'Could not locate room');
       }
     } catch (err: any) {
-      setError(err.message || 'Failed to connect to hotel system');
+      if (!hasCached) {
+        setError(err.message || 'Failed to connect to hotel system');
+      }
     } finally {
       setLoading(false);
     }
   };
 
+  // Fetch room data ONLY when qrToken changes (fixes duplicate fetch on roomData.room.id update)
   useEffect(() => {
     loadRoomInfo();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [qrToken]);
 
-    // Setup real-time updates for guest orders & requests
+  // Setup real-time socket room updates once room ID is resolved
+  useEffect(() => {
+    const roomId = roomData?.room?.id;
+    if (!roomId) return;
+
     const socket = getSocket();
+    const joinRoom = () => socket.emit('join:room', roomId);
 
-    const handleRoomConnect = () => {
-      if (roomData?.room?.id) {
-        socket.emit('join:room', roomData.room.id);
-      }
-    };
+    if (socket.connected) {
+      joinRoom();
+    }
 
-    socket.on('connect', handleRoomConnect);
-
-    socket.on('order:status_changed', (updatedOrder: any) => {
+    const onOrderStatusChanged = (updatedOrder: any) => {
       setLiveOrders((prev) =>
         prev.map((o) => (o.id === updatedOrder.id ? updatedOrder : o))
       );
       toast.info(`Order #${updatedOrder.orderNumber} status: ${updatedOrder.status.replace(/_/g, ' ')}`);
-    });
+    };
 
-    socket.on('request:status_changed', (updatedReq: any) => {
+    const onRequestStatusChanged = (updatedReq: any) => {
       setLiveRequests((prev) =>
         prev.map((r) => (r.id === updatedReq.id ? updatedReq : r))
       );
       toast.info(`Service request status: ${updatedReq.status.replace(/_/g, ' ')}`);
-    });
+    };
+
+    socket.on('connect', joinRoom);
+    socket.on('order:status_changed', onOrderStatusChanged);
+    socket.on('request:status_changed', onRequestStatusChanged);
 
     return () => {
-      socket.off('connect', handleRoomConnect);
-      socket.off('order:status_changed');
-      socket.off('request:status_changed');
+      socket.off('connect', joinRoom);
+      socket.off('order:status_changed', onOrderStatusChanged);
+      socket.off('request:status_changed', onRequestStatusChanged);
     };
-  }, [qrToken, roomData?.room?.id]);
+  }, [roomData?.room?.id]);
 
   // Cart Management
   const addToCart = (item: any) => {
@@ -198,11 +239,79 @@ export default function GuestRoomPage({ params }: { params: Promise<{ token: str
     );
   };
 
-  const cartSubtotal = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
-  const cartGst = Math.round(cartSubtotal * 0.05 * 100) / 100; // 5% GST
-  const cartGrandTotal = Math.round((cartSubtotal + cartGst) * 100) / 100;
+  const { cartSubtotal, cartGst, cartGrandTotal, cartItemCount, cartQtyMap } = useMemo(() => {
+    let subtotal = 0;
+    let count = 0;
+    const qtyMap = new Map<string, number>();
+    for (const item of cart) {
+      subtotal += item.price * item.quantity;
+      count += item.quantity;
+      qtyMap.set(item.id, item.quantity);
+    }
+    const gst = Math.round(subtotal * 0.05 * 100) / 100;
+    const grand = Math.round((subtotal + gst) * 100) / 100;
+    return {
+      cartSubtotal: subtotal,
+      cartGst: gst,
+      cartGrandTotal: grand,
+      cartItemCount: count,
+      cartQtyMap: qtyMap,
+    };
+  }, [cart]);
   const cartTotal = cartGrandTotal;
-  const cartItemCount = cart.reduce((sum, item) => sum + item.quantity, 0);
+
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+  const catalog = roomData?.catalog;
+
+  const { visibleCategories, allCatalogItems, foodCount, barCount } = useMemo(() => {
+    const cats = catalog || [];
+    const isBar = (name: string) => name.toLowerCase().startsWith('waves bar');
+
+    const visible = cats.filter((cat: any) => {
+      if (activeSection === 'food') return !isBar(cat.name);
+      if (activeSection === 'bar') return isBar(cat.name);
+      return true;
+    });
+
+    const allItems: any[] = [];
+    let fCount = 0;
+    let bCount = 0;
+    for (const cat of cats) {
+      const catIsBar = isBar(cat.name);
+      for (const item of cat.items || []) {
+        allItems.push({
+          ...item,
+          categoryName: cat.name,
+          isBar: catIsBar,
+        });
+        if (catIsBar) bCount++;
+        else fCount++;
+      }
+    }
+
+    return {
+      visibleCategories: visible,
+      allCatalogItems: allItems,
+      foodCount: fCount,
+      barCount: bCount,
+    };
+  }, [catalog, activeSection]);
+
+  const filteredItems = useMemo(() => {
+    const q = deferredSearchQuery.trim().toLowerCase();
+    return allCatalogItems.filter((item: any) => {
+      if (activeSection === 'food' && item.isBar) return false;
+      if (activeSection === 'bar' && !item.isBar) return false;
+      if (selectedCategory !== 'all' && item.categoryId !== selectedCategory) return false;
+      if (filterVegOnly && !item.isVeg) return false;
+      if (q) {
+        return (
+          item.name.toLowerCase().includes(q) || (item.description || '').toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [allCatalogItems, activeSection, selectedCategory, filterVegOnly, deferredSearchQuery]);
 
   // Submit In-Room Order
   const handlePlaceOrder = async () => {
@@ -312,42 +421,7 @@ export default function GuestRoomPage({ params }: { params: Promise<{ token: str
     );
   }
 
-  const { room, hotel, activeGuest, catalog } = roomData;
-
-  const isBarCategory = (name: string) => name.toLowerCase().startsWith('waves bar');
-
-  // Filter categories by section
-  const visibleCategories = (catalog || []).filter((cat: any) => {
-    if (activeSection === 'food') return !isBarCategory(cat.name);
-    if (activeSection === 'bar') return isBarCategory(cat.name);
-    return true;
-  });
-
-  // Flattened items for filtering
-  const allCatalogItems = (catalog || []).flatMap((cat: any) =>
-    (cat.items || []).map((item: any) => ({
-      ...item,
-      categoryName: cat.name,
-      isBar: isBarCategory(cat.name),
-    }))
-  );
-
-  const filteredItems = allCatalogItems.filter((item: any) => {
-    if (activeSection === 'food' && item.isBar) return false;
-    if (activeSection === 'bar' && !item.isBar) return false;
-    if (selectedCategory !== 'all' && item.categoryId !== selectedCategory) return false;
-    if (filterVegOnly && !item.isVeg) return false;
-    if (searchQuery) {
-      const q = searchQuery.toLowerCase();
-      return (
-        item.name.toLowerCase().includes(q) || (item.description || '').toLowerCase().includes(q)
-      );
-    }
-    return true;
-  });
-
-  const foodCount = allCatalogItems.filter((i: any) => !i.isBar).length;
-  const barCount = allCatalogItems.filter((i: any) => i.isBar).length;
+  const { room, hotel, activeGuest } = roomData;
 
   return (
     <div className="min-h-screen parchment-bg text-stone-900 pb-28 selection:bg-amber-200 selection:text-amber-950">
@@ -767,7 +841,7 @@ export default function GuestRoomPage({ params }: { params: Promise<{ token: str
                     return (
                       <div
                         key={cat.id}
-                        className="parchment-card rounded-3xl p-5 sm:p-8 gold-left-ribbon shadow-sm space-y-6"
+                        className="parchment-card rounded-3xl p-5 sm:p-8 gold-left-ribbon shadow-sm space-y-6 menu-card-optimize"
                       >
                         {/* Authentic Category Header matching SOUPS / SALADS & CHAATS screenshot */}
                         <div className="text-center pt-1 pb-2">
@@ -785,7 +859,7 @@ export default function GuestRoomPage({ params }: { params: Promise<{ token: str
                         {/* Items Rows */}
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-5">
                           {catItems.map((item: any) => {
-                            const inCart = cart.find((i) => i.id === item.id);
+                            const inCartQty = cartQtyMap.get(item.id) || 0;
                             return (
                               <div
                                 key={item.id}
@@ -833,7 +907,7 @@ export default function GuestRoomPage({ params }: { params: Promise<{ token: str
                                     {item.isAvailable ? 'Freshly Prepared' : 'Sold Out'}
                                   </span>
 
-                                  {inCart ? (
+                                  {inCartQty > 0 ? (
                                     <div className="flex items-center space-x-2 bg-[#f6efe1] border border-[#dfc07b] rounded-lg px-2 py-0.5 shadow-xs">
                                       <button
                                         onClick={() => updateCartQuantity(item.id, -1)}
@@ -843,7 +917,7 @@ export default function GuestRoomPage({ params }: { params: Promise<{ token: str
                                         <Minus className="w-3 h-3" />
                                       </button>
                                       <span className="text-xs font-bold text-stone-900 px-1">
-                                        {inCart.quantity}
+                                        {inCartQty}
                                       </span>
                                       <button
                                         onClick={() => updateCartQuantity(item.id, 1)}
@@ -887,7 +961,7 @@ export default function GuestRoomPage({ params }: { params: Promise<{ token: str
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-5">
                     {filteredItems.map((item: any) => {
-                      const inCart = cart.find((i) => i.id === item.id);
+                      const inCartQty = cartQtyMap.get(item.id) || 0;
                       return (
                         <div
                           key={item.id}
@@ -930,7 +1004,7 @@ export default function GuestRoomPage({ params }: { params: Promise<{ token: str
                               {item.categoryName.replace(/^Waves Bar - /, '')}
                             </span>
 
-                            {inCart ? (
+                            {inCartQty > 0 ? (
                               <div className="flex items-center space-x-2 bg-[#f6efe1] border border-[#dfc07b] rounded-lg px-2 py-0.5 shadow-xs">
                                 <button
                                   onClick={() => updateCartQuantity(item.id, -1)}
@@ -940,7 +1014,7 @@ export default function GuestRoomPage({ params }: { params: Promise<{ token: str
                                   <Minus className="w-3 h-3" />
                                 </button>
                                 <span className="text-xs font-bold text-stone-900 px-1">
-                                  {inCart.quantity}
+                                  {inCartQty}
                                 </span>
                                 <button
                                   onClick={() => updateCartQuantity(item.id, 1)}

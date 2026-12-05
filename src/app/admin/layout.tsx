@@ -39,8 +39,28 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     // If no token exists, immediately redirect to login page
     if (!token || token === 'demo-admin-token') {
       clearAuthToken();
+      if (typeof window !== 'undefined') sessionStorage.removeItem('hotel_admin_user');
       router.replace('/');
       return;
+    }
+
+    // Hydrate cached user session immediately to avoid blocking render on repeat navigations
+    if (typeof window !== 'undefined') {
+      try {
+        const cached = sessionStorage.getItem('hotel_admin_user');
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (parsed?.token === token && parsed?.user) {
+            setIsAuthenticated(true);
+            setCurrentUser(parsed.user);
+            if (parsed.user.role === 'KITCHEN_STAFF' && pathname !== '/admin/order-desk') {
+              router.replace('/admin/order-desk');
+            }
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
     }
 
     // Verify token validity with backend API
@@ -50,16 +70,25 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
         if (res.success && res.user) {
           setIsAuthenticated(true);
           setCurrentUser(res.user);
+          if (typeof window !== 'undefined') {
+            try {
+              sessionStorage.setItem('hotel_admin_user', JSON.stringify({ token, user: res.user }));
+            } catch {
+              // ignore storage errors
+            }
+          }
           if (res.user.role === 'KITCHEN_STAFF' && pathname !== '/admin/order-desk') {
             router.replace('/admin/order-desk');
           }
         } else {
           clearAuthToken();
+          if (typeof window !== 'undefined') sessionStorage.removeItem('hotel_admin_user');
           router.replace('/');
         }
       })
       .catch(() => {
         clearAuthToken();
+        if (typeof window !== 'undefined') sessionStorage.removeItem('hotel_admin_user');
         router.replace('/');
       });
 
@@ -88,6 +117,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 
   const handleLogout = () => {
     clearAuthToken();
+    if (typeof window !== 'undefined') sessionStorage.removeItem('hotel_admin_user');
     router.replace('/');
   };
 
