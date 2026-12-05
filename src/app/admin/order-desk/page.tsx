@@ -36,6 +36,14 @@ import { toast } from 'sonner';
 import { api, clearAuthToken } from '@/lib/api';
 import { getSocket } from '@/lib/socket';
 import { formatRupees } from '@/lib/currency';
+import {
+  BrowserNotifPermission,
+  getBrowserNotificationPermission,
+  playOrderAlertChime,
+  requestBrowserNotificationPermission,
+  showNewOrderBrowserNotification,
+  unlockOrderAudio,
+} from '@/lib/orderNotifications';
 
 export default function OrderDeskPage() {
   const router = useRouter();
@@ -46,7 +54,12 @@ export default function OrderDeskPage() {
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
   const [isSocketConnected, setIsSocketConnected] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
+  const [notifPermission, setNotifPermission] = useState<BrowserNotifPermission>('default');
   const soundRef = useRef(soundEnabled);
+  const knownOrderIdsRef = useRef<Set<string>>(new Set());
+  const hasLoadedOnceRef = useRef(false);
+  const waModalOpenRef = useRef(false);
+  const waStatusRef = useRef<string | undefined>(undefined);
 
   // WhatsApp Linking & 2-Number State
   const [isWhatsAppModalOpen, setIsWhatsAppModalOpen] = useState(false);
@@ -101,6 +114,25 @@ export default function OrderDeskPage() {
     soundRef.current = soundEnabled;
   }, [soundEnabled]);
 
+  useEffect(() => {
+    waModalOpenRef.current = isWhatsAppModalOpen;
+    waStatusRef.current = waData?.status;
+  }, [isWhatsAppModalOpen, waData?.status]);
+
+  useEffect(() => {
+    setNotifPermission(getBrowserNotificationPermission());
+
+    const handleFirstGesture = () => unlockOrderAudio();
+    window.addEventListener('click', handleFirstGesture, { passive: true });
+    window.addEventListener('keydown', handleFirstGesture, { passive: true });
+    window.addEventListener('touchstart', handleFirstGesture, { passive: true });
+    return () => {
+      window.removeEventListener('click', handleFirstGesture);
+      window.removeEventListener('keydown', handleFirstGesture);
+      window.removeEventListener('touchstart', handleFirstGesture);
+    };
+  }, []);
+
   // Fetch WhatsApp status for the Room Order Desk
   const fetchWaStatus = useCallback(async () => {
     try {
@@ -127,46 +159,87 @@ export default function OrderDeskPage() {
   // Play synthesized audio alert when an order arrives from a room
   const playNewOrderChime = useCallback(() => {
     if (!soundRef.current) return;
-    try {
-      const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
-      const osc = audioCtx.createOscillator();
-      const gain = audioCtx.createGain();
-
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(587.33, audioCtx.currentTime); // D5
-      osc.frequency.setValueAtTime(880, audioCtx.currentTime + 0.12); // A5
-      osc.frequency.setValueAtTime(1174.66, audioCtx.currentTime + 0.25); // D6
-
-      gain.gain.setValueAtTime(0.35, audioCtx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.7);
-
-      osc.connect(gain);
-      gain.connect(audioCtx.destination);
-
-      osc.start();
-      osc.stop(audioCtx.currentTime + 0.7);
-    } catch {
-      // Audio autoplay policy fallback
-    }
+    playOrderAlertChime();
   }, []);
 
-  const loadOrders = async (showToast = false) => {
-    try {
-      setLoading(true);
-      const res = await api.admin.getOrders();
-      if (res.success) {
-        setOrders(res.orders || []);
-        setLastUpdated(new Date());
-        if (showToast) {
-          toast.success('Orders refreshed');
-        }
-      }
-    } catch (err: any) {
-      toast.error(err.message || 'Failed to fetch room orders');
-    } finally {
-      setLoading(false);
+  const triggerOrderNotification = useCallback(
+    (newOrder: any) => {
+      playNewOrderChime();
+      showNewOrderBrowserNotification(newOrder);
+      toast.success(`🛎️ NEW ORDER from Room ${newOrder.roomNumber}!`, {
+        description: `Order #${newOrder.orderNumber} placed just now.`,
+        duration: 8000,
+      });
+    },
+    [playNewOrderChime]
+  );
+
+  const handleEnableBrowserNotifications = async () => {
+    unlockOrderAudio();
+    const perm = await requestBrowserNotificationPermission();
+    setNotifPermission(perm);
+    if (perm === 'granted') {
+      playOrderAlertChime();
+      showNewOrderBrowserNotification({
+        id: `test-${Date.now()}`,
+        orderNumber: 'TEST',
+        roomNumber: '201',
+        items: [{ quantity: 1, menuItemName: 'Desktop Order Alerts Enabled!' }],
+      });
+      toast.success('Desktop & browser notifications enabled for Room Orders!');
+    } else if (perm === 'denied') {
+      toast.error('Notifications are blocked in browser settings. Please allow notifications for this site.');
     }
   };
+
+  const handleTestOrderNotification = () => {
+    unlockOrderAudio();
+    if (notifPermission === 'granted') {
+      showNewOrderBrowserNotification({
+        id: `test-${Date.now()}`,
+        orderNumber: 'TEST-101',
+        roomNumber: '101',
+        totalAmount: 450,
+        items: [{ quantity: 1, menuItemName: 'Test Order Notification Alert' }],
+      });
+    }
+    playOrderAlertChime();
+    toast.success('🛎️ Test Order Alert triggered!');
+  };
+
+  const loadOrders = useCallback(
+    async (showToast = false) => {
+      try {
+        setLoading(true);
+        const res = await api.admin.getOrders();
+        if (res.success) {
+          const incoming: any[] = res.orders || [];
+
+          // Detect any newly arrived PENDING orders that WebSocket may have missed
+          if (hasLoadedOnceRef.current) {
+            for (const ord of incoming) {
+              if (!knownOrderIdsRef.current.has(ord.id) && ord.status === 'PENDING') {
+                triggerOrderNotification(ord);
+              }
+            }
+          }
+
+          knownOrderIdsRef.current = new Set(incoming.map((o) => o.id));
+          hasLoadedOnceRef.current = true;
+          setOrders(incoming);
+          setLastUpdated(new Date());
+          if (showToast) {
+            toast.success('Orders refreshed');
+          }
+        }
+      } catch (err: any) {
+        toast.error(err.message || 'Failed to fetch room orders');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [triggerOrderNotification]
+  );
 
   useEffect(() => {
     loadOrders();
@@ -175,7 +248,10 @@ export default function OrderDeskPage() {
     const socket = getSocket();
     socket.emit('join:admin');
 
-    const handleConnect = () => setIsSocketConnected(true);
+    const handleConnect = () => {
+      setIsSocketConnected(true);
+      socket.emit('join:admin');
+    };
     const handleDisconnect = () => setIsSocketConnected(false);
 
     socket.on('connect', handleConnect);
@@ -184,16 +260,17 @@ export default function OrderDeskPage() {
 
     // Instant notification when any guest scans their room QR & submits an order
     const handleNewOrder = (newOrder: any) => {
+      const alreadySeen = knownOrderIdsRef.current.has(newOrder.id);
+      knownOrderIdsRef.current.add(newOrder.id);
+      hasLoadedOnceRef.current = true;
       setOrders((prev) => {
         const exists = prev.some((o) => o.id === newOrder.id);
         if (exists) return prev;
         return [newOrder, ...prev];
       });
-      playNewOrderChime();
-      toast.success(`🛎️ NEW ORDER from Room ${newOrder.roomNumber}!`, {
-        description: `Order #${newOrder.orderNumber} placed just now.`,
-        duration: 7000,
-      });
+      if (!alreadySeen) {
+        triggerOrderNotification(newOrder);
+      }
     };
 
     // Live update when order status is updated
@@ -215,10 +292,14 @@ export default function OrderDeskPage() {
     socket.on('order:updated', handleOrderUpdated);
     socket.on('whatsapp:status', handleWaStatusUpdate);
 
-    // Gentle polling fallback every 8 seconds
+    // Polling fallback every 6 seconds
     const interval = setInterval(() => {
       loadOrders(false);
-      if (isWhatsAppModalOpen || waData?.status === 'QR_READY' || waData?.status === 'INITIALIZING') {
+      if (
+        waModalOpenRef.current ||
+        waStatusRef.current === 'QR_READY' ||
+        waStatusRef.current === 'INITIALIZING'
+      ) {
         fetchWaStatus();
       }
     }, 6000);
@@ -231,7 +312,7 @@ export default function OrderDeskPage() {
       socket.off('whatsapp:status', handleWaStatusUpdate);
       clearInterval(interval);
     };
-  }, [playNewOrderChime, fetchWaStatus, isWhatsAppModalOpen, waData?.status]);
+  }, [loadOrders, fetchWaStatus, triggerOrderNotification]);
 
   // WhatsApp Actions
   const handleConnectWa = async () => {
@@ -437,6 +518,36 @@ ${order.specialNotes ? `\n📝 *Special Request:* "${order.specialNotes}"` : ''}
   const preparingOrders = orders.filter((o) => ['ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY'].includes(o.status));
   const completedOrders = orders.filter((o) => ['DELIVERED', 'CANCELLED'].includes(o.status));
 
+  // Flash browser tab title & play periodic reminder chime while PENDING orders await acceptance
+  useEffect(() => {
+    const baseTitle = 'Room Orders Live Desk | Hotel Shoreline Vista';
+    if (pendingOrders.length === 0) {
+      document.title = baseTitle;
+      return;
+    }
+
+    let toggle = false;
+    document.title = `(${pendingOrders.length} NEW) 🛎️ Room Order Waiting!`;
+    const titleTimer = setInterval(() => {
+      toggle = !toggle;
+      document.title = toggle
+        ? `(${pendingOrders.length} NEW) 🛎️ Room Order Waiting!`
+        : baseTitle;
+    }, 1500);
+
+    const reminderTimer = setInterval(() => {
+      if (soundRef.current) {
+        playOrderAlertChime();
+      }
+    }, 15000);
+
+    return () => {
+      clearInterval(titleTimer);
+      clearInterval(reminderTimer);
+      document.title = baseTitle;
+    };
+  }, [pendingOrders.length]);
+
   const visibleOrders =
     filterTab === 'pending'
       ? pendingOrders
@@ -543,9 +654,46 @@ ${order.specialNotes ? `\n📝 *Special Request:* "${order.specialNotes}"` : ''}
               )}
             </button>
 
+            {/* Browser Desktop Notification Toggle */}
+            {notifPermission !== 'unsupported' && (
+              <button
+                onClick={
+                  notifPermission === 'granted'
+                    ? handleTestOrderNotification
+                    : handleEnableBrowserNotifications
+                }
+                className={`p-2 sm:px-3 sm:py-1.5 rounded-xl border text-xs font-semibold flex items-center space-x-1.5 transition-all cursor-pointer ${
+                  notifPermission === 'granted'
+                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/20'
+                    : notifPermission === 'denied'
+                    ? 'bg-red-500/10 border-red-500/30 text-red-300'
+                    : 'bg-amber-500/20 border-amber-500/50 text-amber-300 animate-pulse hover:bg-amber-500/30'
+                }`}
+                title={
+                  notifPermission === 'granted'
+                    ? 'Desktop Alerts ON (Click to send test alert)'
+                    : notifPermission === 'denied'
+                    ? 'Notifications blocked in browser settings'
+                    : 'Click to enable Desktop & Mobile Browser Order Notifications'
+                }
+              >
+                <Bell className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">
+                  {notifPermission === 'granted'
+                    ? 'Alerts ON'
+                    : notifPermission === 'denied'
+                    ? 'Blocked'
+                    : 'Enable Alerts'}
+                </span>
+              </button>
+            )}
+
             {/* Sound Chime Toggle */}
             <button
-              onClick={() => setSoundEnabled(!soundEnabled)}
+              onClick={() => {
+                unlockOrderAudio();
+                setSoundEnabled(!soundEnabled);
+              }}
               className={`p-2 sm:px-3 sm:py-1.5 rounded-xl border text-xs font-semibold flex items-center space-x-1.5 transition-all cursor-pointer ${
                 soundEnabled
                   ? 'bg-amber-500/10 border-amber-500/30 text-amber-300 hover:bg-amber-500/20'
@@ -670,6 +818,51 @@ ${order.specialNotes ? `\n📝 *Special Request:* "${order.specialNotes}"` : ''}
       {/* MAIN ORDERS STREAM                                             */}
       {/* ============================================================== */}
       <main className="max-w-7xl mx-auto w-full p-3 sm:p-6 flex-1 space-y-6">
+        {/* Desktop Notification Enable Prompt */}
+        {notifPermission === 'default' && (
+          <div className="p-3.5 sm:p-4 rounded-2xl bg-amber-500/10 border border-amber-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center space-x-3">
+              <div className="p-2 rounded-xl bg-amber-500/20 text-amber-400 shrink-0">
+                <Bell className="w-5 h-5 animate-bounce" />
+              </div>
+              <div>
+                <div className="text-xs sm:text-sm font-bold text-amber-200">
+                  Turn On Instant Order Pop-up Notifications
+                </div>
+                <div className="text-[11px] text-amber-300/80">
+                  Get desktop/screen alerts with chime even when this browser tab is minimized or in the background.
+                </div>
+              </div>
+            </div>
+            <button
+              onClick={handleEnableBrowserNotifications}
+              className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs shrink-0 cursor-pointer transition-all shadow-md shadow-amber-500/20"
+            >
+              Allow Order Notifications
+            </button>
+          </div>
+        )}
+
+        {/* Pulsing Alert Banner when New Pending Orders are Waiting */}
+        {pendingOrders.length > 0 && (
+          <div
+            onClick={() => setFilterTab('pending')}
+            className="p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-amber-500/20 via-red-500/15 to-amber-500/20 border border-amber-500/60 flex items-center justify-between gap-3 cursor-pointer shadow-lg shadow-amber-500/10"
+          >
+            <div className="flex items-center space-x-3">
+              <span className="w-3 h-3 rounded-full bg-amber-400 animate-ping shrink-0" />
+              <div>
+                <div className="text-xs sm:text-sm font-black text-white uppercase tracking-wide">
+                  🛎️ {pendingOrders.length} New Room Order{pendingOrders.length > 1 ? 's' : ''} Waiting for Acceptance
+                </div>
+                <div className="text-[11px] text-amber-200">
+                  Rooms: {Array.from(new Set(pendingOrders.map((o) => `Room ${o.roomNumber}`))).join(', ')}
+                </div>
+              </div>
+            </div>
+            <span className="text-xs font-bold text-amber-300 shrink-0">Review &rarr;</span>
+          </div>
+        )}
         {/* ============================================================== */}
         {/* 2 WHATSAPP QR CHANNELS: 1 FOR AMENITIES & 1 FOR FOOD ORDERS    */}
         {/* ============================================================== */}

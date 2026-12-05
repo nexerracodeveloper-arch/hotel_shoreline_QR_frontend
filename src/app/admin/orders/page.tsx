@@ -21,6 +21,12 @@ import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { getSocket } from '@/lib/socket';
 import { formatRupees } from '@/lib/currency';
+import {
+  playOrderAlertChime,
+  requestBrowserNotificationPermission,
+  showNewOrderBrowserNotification,
+  unlockOrderAudio,
+} from '@/lib/orderNotifications';
 
 export default function AdminOrdersPage() {
   const [orders, setOrders] = useState<any[]>([]);
@@ -31,26 +37,7 @@ export default function AdminOrdersPage() {
   // Play audio chime for new incoming orders
   const playChime = () => {
     if (!soundEnabled) return;
-    try {
-      const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
-      const osc = audioCtx.createOscillator();
-      const gain = audioCtx.createGain();
-
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(587.33, audioCtx.currentTime); // D5
-      osc.frequency.setValueAtTime(880, audioCtx.currentTime + 0.15); // A5
-
-      gain.gain.setValueAtTime(0.3, audioCtx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.6);
-
-      osc.connect(gain);
-      gain.connect(audioCtx.destination);
-
-      osc.start();
-      osc.stop(audioCtx.currentTime + 0.6);
-    } catch (e) {
-      // Audio autoplay policy
-    }
+    playOrderAlertChime();
   };
 
   const loadOrders = async () => {
@@ -68,27 +55,37 @@ export default function AdminOrdersPage() {
   };
 
   useEffect(() => {
+    const handleGesture = () => unlockOrderAudio();
+    window.addEventListener('click', handleGesture, { passive: true });
+    return () => window.removeEventListener('click', handleGesture);
+  }, []);
+
+  useEffect(() => {
     loadOrders();
 
     const socket = getSocket();
 
     // When guest places an order
-    socket.on('order:new', (newOrder: any) => {
-      setOrders((prev) => [newOrder, ...prev]);
+    const handleNewOrder = (newOrder: any) => {
+      setOrders((prev) => (prev.some((o) => o.id === newOrder.id) ? prev : [newOrder, ...prev]));
       playChime();
+      showNewOrderBrowserNotification(newOrder);
       toast.success(`🛎️ New Dining Order from Room ${newOrder.roomNumber}!`, {
         duration: 6000,
       });
-    });
+    };
 
     // When status changes
-    socket.on('order:updated', (updated: any) => {
+    const handleOrderUpdated = (updated: any) => {
       setOrders((prev) => prev.map((o) => (o.id === updated.id ? updated : o)));
-    });
+    };
+
+    socket.on('order:new', handleNewOrder);
+    socket.on('order:updated', handleOrderUpdated);
 
     return () => {
-      socket.off('order:new');
-      socket.off('order:updated');
+      socket.off('order:new', handleNewOrder);
+      socket.off('order:updated', handleOrderUpdated);
     };
   }, [soundEnabled]);
 
@@ -130,7 +127,11 @@ export default function AdminOrdersPage() {
           </Link>
 
           <button
-            onClick={() => setSoundEnabled(!soundEnabled)}
+            onClick={() => {
+              unlockOrderAudio();
+              requestBrowserNotificationPermission();
+              setSoundEnabled(!soundEnabled);
+            }}
             className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center space-x-2 border transition-all cursor-pointer ${
               soundEnabled
                 ? 'bg-amber-500/10 border-amber-500/30 text-amber-400'
