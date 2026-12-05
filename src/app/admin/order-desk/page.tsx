@@ -518,7 +518,7 @@ ${order.specialNotes ? `\n📝 *Special Request:* "${order.specialNotes}"` : ''}
   const preparingOrders = orders.filter((o) => ['ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY'].includes(o.status));
   const completedOrders = orders.filter((o) => ['DELIVERED', 'CANCELLED'].includes(o.status));
 
-  // Flash browser tab title & play periodic reminder chime while PENDING orders await acceptance
+  // Flash browser tab title while PENDING orders await acceptance
   useEffect(() => {
     const baseTitle = 'Room Orders Live Desk | Hotel Shoreline Vista';
     if (pendingOrders.length === 0) {
@@ -535,15 +535,8 @@ ${order.specialNotes ? `\n📝 *Special Request:* "${order.specialNotes}"` : ''}
         : baseTitle;
     }, 1500);
 
-    const reminderTimer = setInterval(() => {
-      if (soundRef.current) {
-        playOrderAlertChime();
-      }
-    }, 15000);
-
     return () => {
       clearInterval(titleTimer);
-      clearInterval(reminderTimer);
       document.title = baseTitle;
     };
   }, [pendingOrders.length]);

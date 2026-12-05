@@ -54,7 +54,6 @@ export function playOrderAlertChime(): void {
     };
 
     playBell(0);
-    playBell(0.45);
   } catch {
     // Audio autoplay policy fallback
   }
