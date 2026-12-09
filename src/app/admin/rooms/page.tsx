@@ -32,6 +32,7 @@ import { formatRupees } from '@/lib/currency';
 import {
   generateRoomStandeePngDataUrl,
   generateRoomStandeePdfBlob,
+  resolveGuestRoomUrl,
   triggerDownload,
 } from '@/lib/standeeGenerator';
 
@@ -148,10 +149,7 @@ export default function AdminRoomsPage() {
     generateWifiQr();
 
     try {
-      const targetUrl =
-        typeof window !== 'undefined'
-          ? `${window.location.origin}/room/${room.qrToken}`
-          : `http://localhost:3000/room/${room.qrToken}`;
+      const targetUrl = resolveGuestRoomUrl(room.qrToken);
 
       const [dataUrl, cardUrl] = await Promise.all([
         QRCode.toDataURL(targetUrl, {

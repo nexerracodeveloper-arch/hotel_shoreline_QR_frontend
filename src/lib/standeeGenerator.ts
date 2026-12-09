@@ -37,11 +37,11 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
+const DEFAULT_QR_ORIGIN = 'https://shoreline.petabhuk.com';
+
 export function resolveGuestRoomUrl(qrToken: string, originOverride?: string): string {
-  const baseOrigin = (
-    originOverride ||
-    (typeof window !== 'undefined' ? window.location.origin : 'https://hotel-shoreline-qr-frontend.vercel.app')
-  ).replace(/\/+$/, '');
+  const configuredOrigin = process.env.NEXT_PUBLIC_QR_BASE_URL?.trim();
+  const baseOrigin = (originOverride || configuredOrigin || DEFAULT_QR_ORIGIN).replace(/\/+$/, '');
   return `${baseOrigin}/room/${qrToken}`;
 }
 
